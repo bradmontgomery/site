@@ -19,6 +19,7 @@ from glob import glob
 from itertools import chain
 from pathlib import Path
 from time import time
+from urllib.parse import urljoin
 
 import arrow
 import rich_click as click
@@ -48,6 +49,17 @@ logging.basicConfig(
     handlers=[RichHandler(console=console, show_time=False)],
 )
 logger = logging.getLogger(__name__)
+
+# Image formats published when they sit next to an index.md file.
+IMAGE_EXTENSIONS = frozenset(
+    {".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".svg", ".ico"}
+)
+
+# Matches an <img> tag up to and including its quoted src value.
+IMG_SRC_PATTERN = re.compile(
+    r"""(<img\b[^>]*?\ssrc\s*=\s*)(["'])(.*?)\2""", re.IGNORECASE | re.DOTALL
+)
+
 
 @dataclass
 class SiteConfig:
@@ -296,6 +308,41 @@ def get_output_paths(output_dir, context, file):
     return results
 
 
+def find_images(file: str) -> list[Path]:
+    """Return the images stored beside an index.md file.
+
+    Other markdown files (e.g. pages/about.md) share a directory, so an image
+    there has no single owner; those always return an empty list.
+    """
+    source = Path(file)
+    if source.name != "index.md":
+        return []
+    return sorted(
+        path
+        for path in source.parent.iterdir()
+        if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS
+    )
+
+
+def copy_images(file: str, output_paths: list[str]) -> None:
+    """Copy a post's images beside each of its generated pages."""
+    for image in find_images(file):
+        for output_path in output_paths:
+            destination = Path(output_path).parent / image.name
+            shutil.copyfile(image, destination)
+            logger.info("Copied %s to %s", image, destination)
+
+
+def absolutize_images(html: str, base_url: str) -> str:
+    """Resolve <img> src values against base_url, for use outside the site."""
+
+    def resolve(match: re.Match) -> str:
+        prefix, quote, src = match.groups()
+        return f"{prefix}{quote}{urljoin(base_url, src)}{quote}"
+
+    return IMG_SRC_PATTERN.sub(resolve, html)
+
+
 def build_static(output: str, config: SiteConfig | None = None) -> None:
     """Copy static files to output directory."""
     static_output = Path(output) / "static"
@@ -464,7 +511,9 @@ def build_feeds(output: str, index: list, config: SiteConfig) -> None:
         fe.author(name=config.author)
         fe.title(post["title"])
         fe.link(href=config.url + post["url"])
-        fe.content(post["html_content"])
+        # Feed readers can't reliably resolve relative image paths
+        page_url = f"{config.url.rstrip('/')}/{post['url'].strip('/')}/"
+        fe.content(absolutize_images(post["html_content"], page_url))
         fe.description(description=post.get("description"))
         fe.pubDate(post["date"])
 
@@ -633,10 +682,12 @@ def build(content, output):
         template = env.get_template(get_template_name(file, content))
         html_content = template.render(**context)
 
-        for path in get_output_paths(output, context, file):
+        output_paths = get_output_paths(output, context, file)
+        for path in output_paths:
             with open(path, "w") as f:
                 f.write(html_content)
                 logger.info("Wrote: %s", path)
+        copy_images(file, output_paths)
 
         if file.removeprefix(content).startswith("/blog"):
             if validate_post(context, file):

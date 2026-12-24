@@ -32,10 +32,14 @@ from markdown_it import MarkdownIt
 from mdit_py_plugins.front_matter import front_matter_plugin
 
 from sitebuilder.cli import (
+    IMAGE_EXTENSIONS,
     SiteConfig,
+    absolutize_images,
     build_static,
     cli,
     compute_sparkline_weeks,
+    copy_images,
+    find_images,
     get_jinja_env,
     get_output_paths,
     get_template_context,
@@ -1943,3 +1947,126 @@ Code.
             with patch(_BUILD_STATIC_PATH):
                 result = runner.invoke(cli, ["build"])
         assert result.exit_code == 0, result.output
+
+
+# ===========================================================================
+# Images stored beside a post's index.md
+# ===========================================================================
+
+_IMAGE_POST = """\
+---
+title: Image Post
+date: 2024-02-01
+url: /blog/image-post/
+aliases:
+  - /old/image-post/
+---
+![Local](photo.jpg)
+![External](https://example.org/other.png)
+"""
+
+
+class TestFindImages:
+    """Unit tests for find_images()."""
+
+    @pytest.mark.parametrize("extension", sorted(IMAGE_EXTENSIONS))
+    def test_finds_supported_formats_in_any_case(self, tmp_path, extension):
+        lower = tmp_path / f"a{extension}"
+        upper = tmp_path / f"b{extension.upper()}"
+        lower.touch()
+        upper.touch()
+        assert find_images(str(tmp_path / "index.md")) == [lower, upper]
+
+    def test_ignores_other_files_and_subdirectories(self, tmp_path):
+        for name in ("index.md", "notes.txt", "data.json", "jpg"):
+            (tmp_path / name).touch()
+        nested = tmp_path / "folder.png"
+        nested.mkdir()
+        (nested / "photo.jpg").touch()
+        assert find_images(str(tmp_path / "index.md")) == []
+
+    def test_ignores_images_beside_standalone_pages(self, tmp_path):
+        (tmp_path / "photo.jpg").touch()
+        assert find_images(str(tmp_path / "about.md")) == []
+
+
+class TestCopyImages:
+    """Unit tests for copy_images()."""
+
+    def test_no_output_paths_copies_nothing(self, tmp_path):
+        (tmp_path / "photo.jpg").touch()
+        copy_images(str(tmp_path / "index.md"), [])
+        assert [p.name for p in tmp_path.iterdir()] == ["photo.jpg"]
+
+
+class TestAbsolutizeImages:
+    """Unit tests for absolutize_images()."""
+
+    BASE = "https://example.com/blog/post/"
+
+    @pytest.mark.parametrize(
+        "src, expected",
+        [
+            ("photo.jpg", "https://example.com/blog/post/photo.jpg"),
+            ("/static/photo.jpg", "https://example.com/static/photo.jpg"),
+            ("https://example.org/a.png", "https://example.org/a.png"),
+            ("//example.org/a.png", "https://example.org/a.png"),
+            ("data:image/png;base64,AAAA", "data:image/png;base64,AAAA"),
+        ],
+    )
+    def test_resolves_src(self, src, expected):
+        html = f'<p><img src="{src}" alt="x" /></p>'
+        assert absolutize_images(html, self.BASE) == (
+            f'<p><img src="{expected}" alt="x" /></p>'
+        )
+
+    def test_handles_raw_html_with_single_quotes(self):
+        html = "<img class='wide' src='photo.jpg'>"
+        assert absolutize_images(html, self.BASE) == (
+            "<img class='wide' src='https://example.com/blog/post/photo.jpg'>"
+        )
+
+    def test_leaves_links_and_code_samples_alone(self):
+        html = '<a href="x.jpg">x</a><code>&lt;img src="photo.jpg"&gt;</code>'
+        assert absolutize_images(html, self.BASE) == html
+
+
+class TestBuildImages:
+    """Integration tests: `site build` publishes images beside index.md."""
+
+    IMAGE_BYTES = b"\x89not-really-an-image\x00\xff"
+
+    @pytest.fixture
+    def output_dir(self, tmp_path):
+        content_dir = tmp_path / "content"
+        output_dir = tmp_path / "docs"
+        _write_blog_post(content_dir, "image-post", _IMAGE_POST)
+        (content_dir / "blog" / "image-post" / "photo.jpg").write_bytes(
+            self.IMAGE_BYTES
+        )
+        config = SiteConfig(url="https://example.com")
+        with (
+            patch(_BUILD_STATIC_PATH),
+            patch("sitebuilder.cli.load_config", return_value=config),
+        ):
+            result = CliRunner().invoke(
+                cli,
+                ["build", "--content", str(content_dir), "--output", str(output_dir)],
+            )
+        assert result.exit_code == 0, result.output
+        return output_dir
+
+    @pytest.mark.parametrize("page", ["blog/image-post", "old/image-post"])
+    def test_image_copied_beside_page_and_alias(self, output_dir, page):
+        assert (output_dir / page / "photo.jpg").read_bytes() == self.IMAGE_BYTES
+
+    def test_page_keeps_relative_image_path(self, output_dir):
+        html = (output_dir / "blog" / "image-post" / "index.html").read_text()
+        assert 'src="photo.jpg"' in html
+
+    @pytest.mark.parametrize("feed", ["feed/rss/rss.xml", "feed/atom/atom.xml"])
+    def test_feeds_use_full_image_urls(self, output_dir, feed):
+        xml = (output_dir / feed).read_text()
+        assert "https://example.com/blog/image-post/photo.jpg" in xml
+        assert "https://example.org/other.png" in xml
+        assert 'src="photo.jpg"' not in xml
