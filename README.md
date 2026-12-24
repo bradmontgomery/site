@@ -36,6 +36,29 @@ content/
 
 The index page should be a listing of _recent_ posts.
 
+### Images
+
+Keep a post's images in the same folder as its `index.md`:
+
+```
+content/blog/my-post/
+    index.md
+    photo.jpg
+```
+
+Then link to them by filename:
+
+```markdown
+![A description of the photo](photo.jpg)
+```
+
+- **Formats**: `.jpg`, `.jpeg`, `.png`, `.gif`, `.webp`, `.avif`, `.svg`, and `.ico` (upper or lower case). Other files are ignored.
+- **Location**: images must be directly beside `index.md`; subfolders are not copied.
+- **Aliases**: images are copied to the post's `url` and to each of its `aliases`, so links work at every address.
+- **Feeds**: image paths become full URLs in RSS and Atom. Set `url` in `site.toml` so they point to your site.
+- **Drafts**: `site build` writes draft pages to the output directory, and their images too.
+- **Standalone pages** (e.g. `about.md`): not supported; put those images in `static/` instead.
+
 ## Setup
 
 This is a modern Python project using [uv](https://docs.astral.sh/uv/) for dependency management.
