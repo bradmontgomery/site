@@ -25,6 +25,7 @@ import datetime
 import os
 from pathlib import Path
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 import pytest
 from click.testing import CliRunner
@@ -1960,6 +1961,7 @@ date: 2024-02-01
 url: /blog/image-post/
 aliases:
   - /old/image-post/
+description: Post with images
 ---
 ![Local](photo.jpg)
 ![External](https://example.org/other.png)
@@ -2070,3 +2072,12 @@ class TestBuildImages:
         assert "https://example.com/blog/image-post/photo.jpg" in xml
         assert "https://example.org/other.png" in xml
         assert 'src="photo.jpg"' not in xml
+
+    def test_atom_entry_has_both_summary_and_body(self, output_dir):
+        root = ElementTree.parse(output_dir / "feed" / "atom" / "atom.xml").getroot()
+        ns = {"atom": "http://www.w3.org/2005/Atom"}
+        entry = root.find("atom:entry", ns)
+        assert entry.findtext("atom:summary", namespaces=ns) == "Post with images"
+        content = entry.find("atom:content", ns)
+        assert content.get("type") == "html"
+        assert "<img" in content.text

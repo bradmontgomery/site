@@ -513,8 +513,9 @@ def build_feeds(output: str, index: list, config: SiteConfig) -> None:
         fe.link(href=config.url + post["url"])
         # Feed readers can't reliably resolve relative image paths
         page_url = f"{config.url.rstrip('/')}/{post['url'].strip('/')}/"
-        fe.content(absolutize_images(post["html_content"], page_url))
-        fe.description(description=post.get("description"))
+        fe.content(absolutize_images(post["html_content"], page_url), type="html")
+        # isSummary keeps the description from replacing the post body in Atom
+        fe.description(description=post.get("description"), isSummary=True)
         fe.pubDate(post["date"])
 
     logger.info("Generating ATOM feed")
